@@ -32,7 +32,8 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
         nonlocal budget
         data = redact(data).encode('utf-8', errors='replace')
         if len(data) > MAX_FILE:
-            report['warnings'].append(name + ': truncated to recent output')
+            if name + ': truncated to recent output' not in report['warnings']:
+                report['warnings'].append(name + ': truncated to recent output')
             data = data[-MAX_FILE:]
         if len(data) > budget:
             report['warnings'].append(name + ': omitted (archive budget)')
@@ -121,6 +122,7 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
                         apk = pathlib.Path(configured)
                 except (OSError, ValueError, TypeError) as error:
                     report['warnings'].append(f'apk: invalid storage setting: {error}')
+            registered = set()
             try:
                 with (apk / 'state.json').open('rb') as source:
                     raw = source.read(16 * 1024 * 1024 + 1)
@@ -139,6 +141,8 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
                     for key, item in records.items()
                 ], 'gamepadEnabled': database.get('gamepad_enabled'),
                    'gamepadSource': database.get('gamepad_source')}
+                registered = {'lepton-steamlaunch-' + str(app['steamAppId']) for app in summary['apps']
+                              if app['steamLaunch'] and not app['removed'] and isinstance(app['steamAppId'], int)}
                 add('apk/summary.json', json.dumps(summary, ensure_ascii=False, indent=2))
             except (OSError, ValueError, TypeError, AttributeError) as error:
                 report['warnings'].append('apk/summary.json: ' + str(error))
@@ -192,7 +196,12 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
                     if containers:
                         # State only: never export container configuration,
                         # environment, bind credentials or complete inspect data.
-                        command('apk/container-states.txt', prefix + ['inspect', '--format', '{{.Name}} {{json .State}}'] + (active + [n for n in containers if n not in active])[:12])
+                        # Old stopped runtimes can precede a freshly failed Steam
+                        # launch. Inspect active and registered contexts first.
+                        ordered = sorted(containers, key=lambda n: (n not in active, n not in registered))
+                        if len(ordered) > 64:
+                            report['warnings'].append('apk/container-states: only 64 containers inspected')
+                        command('apk/container-states.txt', prefix + ['inspect', '--format', '{{.Name}} {{json .State}}'] + ordered[:64])
                     for name in active[:4]:
                         # A single read-only exec per active container bounds export
                         # latency and works even when PackageManager is not ready.
@@ -216,7 +225,7 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
         for session in sessions[:8]:
             tail(session / 'cef.log', 'renderer/' + session.parent.name + '-' + session.name + '-cef.log')
             # Explicit allowlist: never collect frames, media, consent or access files.
-            for area, names in [('receive', ('airplay', 'receiver')), ('cast', ('stream',))]:
+            for area, names in [('receive', ('airplay', 'receiver')), ('cast', ('stream','recording'))]:
                 directory = session / area
                 if directory.is_symlink():
                     continue
@@ -253,6 +262,11 @@ def collect(state, commands=True, runtime=pathlib.Path('/run/user'), installer_l
                 continue
         add('renderer/gpu.json', json.dumps(gpu, indent=2))
     if commands:
+        command('casting/ffmpeg.txt', [str(state / 'current/lib/media/ffmpeg'), '-version'])
+        command('casting/gstreamer.txt', ['gst-inspect-1.0', '--version'])
+        # Inspect the system library inventory without executing plugins as root.
+        libraries = sorted(p.name for p in pathlib.Path('/usr/lib').glob('libav*.so*'))
+        add('casting/libav.json', json.dumps(libraries))
         command('services.txt', ['systemctl', 'status', 'framely.service', 'framely-session.service', '--no-pager', '--full'])
         command('journal.txt', ['journalctl', '-u', 'framely.service', '-u', 'framely-session.service', '-u', 'framely-plugin-*', '-u', 'framely-backend-*', '-u', 'framely-hook-*', '--since=-24h', '-n', '3000', '--no-pager', '-o', 'short-iso'])
     add('README.txt', 'Framely diagnostics. Recent Framely and APK operation logs, saved/active Lepton Android log tails, boot/unlock/storage diagnostics, service state and installed version summary only. Application files, media, APK archives and raw memory dumps are excluded. Missing sources are listed in report.json. Logs may contain application data; inspect before sharing.\n')

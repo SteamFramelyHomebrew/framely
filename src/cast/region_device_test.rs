@@ -91,7 +91,7 @@ fn recording_region_device_alignment() {
             for key in ["tanHalfHorizontal","centerTanX","centerTanY","aspect"] {
                 anyhow::ensure!((status["view"][key].as_f64().unwrap()-view[key].as_f64().unwrap()).abs()<1e-10,"described and active capture differ: {key}");
             }
-            let frame = Command::new("ffmpeg")
+            let frame = super::ffmpeg(&cast.binaries)?
                 .args([
                     "-v",
                     "error",

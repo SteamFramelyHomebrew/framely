@@ -136,6 +136,8 @@ Passthrough chooses the lowest valid Steam controller slot, excluding Framely's 
 
 A small Android input guard neutralizes background events and gates game-requested force feedback using the same controller-input and rumble switches. Expiring control leases stop input and feedback if the session helper disappears. Native force feedback goes directly to Steam's device; games must request controller vibration. Bridge-specific strength and duration limits do not apply to passthrough.
 
+If passthrough has no writable output at launch, Framely tries the Steam Input bridge for this container. The virtual gamepad can receive input when a controller connects later. If the bridge cannot start, the app starts without a gamepad. Your saved preference stays on passthrough. Close the container and launch the app again to retry passthrough.
+
 Only the selected device is mounted, not the entire host input directory. No SteamOS or Lepton installation files are changed. If the device node or Steam controller ownership changes, input stops; close and restart that container after reconnecting the controller. Framely never silently remounts another device or restarts a running game. Diagnostics are written to `~/.local/share/framely/apk-manager/logs/gamepad.log` without recording button events.
 
 
@@ -146,6 +148,8 @@ Only the selected device is mounted, not the entire host input directory. No Ste
 直通选择编号最小的有效 Steam 手柄槽位，排除 Framely 自己生成的桥接输出。支持双摇杆、线性扳机、按键及十字键。Steam 原节点没有数字 L2/R2；需要这两个按键或多手柄自动切换的游戏可继续使用桥接。扳机阈值仅对桥接模式生效。
 
 Android 输入保护层清零后台输入，并使用现有输入及震动开关控制游戏请求的力反馈。控制租约到期后停止输入和震动，避免会话辅助进程退出后继续响应。直通震动直接交给 Steam 原设备；游戏本身必须发出手柄震动请求。桥接专用的强度及持续时间限制不适用于直通。
+
+启动时如果直通找不到可写设备，Framely 会尝试通过 Steam Input 桥接，为当前容器创建模拟手柄。稍后连接手柄也能输入。如果桥接无法启动，应用仍可无手柄启动。设置保留为直通，关闭容器后重新启动应用会再次尝试直通。
 
 只挂载选中的设备，不暴露整个主机输入目录，不修改 SteamOS 或 Lepton 安装文件。设备节点重建或 Steam 手柄归属变化后停止输入；重新连接后需关闭并重启该容器，不会静默切换到其他设备或重启游戏。日志位于 `~/.local/share/framely/apk-manager/logs/gamepad.log`，不记录按键事件。
 

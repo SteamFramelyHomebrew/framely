@@ -24,7 +24,12 @@ inline int steam_direct(const char* infoPath,const char* directory){
   if(ioctl(fd,EVIOCGID,&id)==0&&ioctl(fd,EVIOCGNAME(sizeof label),label)>0&&fstat(fd,&st)==0&&S_ISCHR(st.st_mode))next=direct_slot(id,label,rows);
   close(fd);if(next>=0&&next<slot){node=entry.path();slot=next;identity=st;}
  }
- if(node.empty()){fprintf(stderr,"No writable Steam Input output is available; wake the controller and retry, or select the bridge.\n");return 1;}
+ if(node.empty()){
+  // Distinguish a missing optional device from an unexpected helper failure.
+  fprintf(stderr,"No writable Steam Input output is available. Requesting the virtual Steam Input bridge.\n");
+  puts("NO_STEAM_OUTPUT");
+  return 0;
+ }
  const auto source=*std::find_if(rows.begin(),rows.end(),[&](auto p){return p.slot==slot;});
  const auto control=std::string(directory)+"/control";
  int ctl=open(control.c_str(),O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0644);if(ctl<0)return 1;

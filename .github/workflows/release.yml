@@ -61,7 +61,7 @@ jobs:
             libdrm-dev libvulkan-dev glslc libclang-dev libssl-dev libplist-dev \
             libavahi-compat-libdnssd-dev libavahi-core-dev libgstreamer1.0-dev \
             libgstreamer-plugins-base1.0-dev libgupnp-1.6-dev libpulse-dev libsoup-3.0-dev libxml2-dev \
-            meson ninja-build libavfilter-dev libavformat-dev libavcodec-dev libavutil-dev
+            meson ninja-build gstreamer1.0-tools zlib1g-dev
       - name: Check release version
         env:
           RELEASE_REF: ${{ github.ref }}

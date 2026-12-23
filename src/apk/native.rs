@@ -236,14 +236,18 @@ pub(super) fn prepare(
                 .join(format!("{}-native-handoff.log", hash(id))),
         )?;
     }
-    if db.gamepad_enabled {
-        let m = crate::gamepad::prepare(
+    let gamepad = if db.gamepad_enabled {
+        crate::gamepad::prepare(
             &root(home),
             &c.name,
             &db.gamepad_source,
             db.gamepad_rumble,
             db.gamepad_trigger_threshold,
-        )?;
+        )?
+    } else {
+        None
+    };
+    if let Some(m) = gamepad {
         crate::gamepad::select_target(&c.name, &a.metadata.package)?;
         for (k, v) in [
             (

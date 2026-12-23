@@ -293,6 +293,7 @@ pub struct Running {
     seq: u64,
     unit: String,
     failure: Option<ExitInfo>,
+    stopped: bool,
 }
 impl Running {
     pub fn start(
@@ -381,6 +382,7 @@ impl Running {
             seq: 0,
             unit,
             failure: None,
+            stopped: false,
         })
     }
     pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
@@ -502,22 +504,26 @@ impl Running {
         info
     }
     pub fn stop(&mut self) {
-        let _ = tool("systemctl").args(["stop", &self.unit]).status();
-        let end = Instant::now() + Duration::from_secs(6);
-        while Instant::now() < end {
-            if self.child.try_wait().ok().flatten().is_some() {
-                let _ = tool("systemctl")
-                    .args(["reset-failed", &self.unit])
-                    .status();
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(30));
+        if self.stopped {
+            return;
         }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        let _ = tool("systemctl")
-            .args(["reset-failed", &self.unit])
-            .status();
+        // systemd may already have collected this transient unit on shutdown.
+        if !matches!(self.child.try_wait(), Ok(Some(_))) {
+            let _ = tool("systemctl").args(["stop", &self.unit]).status();
+            let end = Instant::now() + Duration::from_secs(6);
+            while Instant::now() < end && matches!(self.child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+            if matches!(self.child.try_wait(), Ok(None)) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+        if tool("systemctl").args(["is-failed", &self.unit, "--quiet"])
+            .status().is_ok_and(|s| s.success()) {
+            let _ = tool("systemctl").args(["reset-failed", &self.unit]).status();
+        }
+        self.stopped = true;
     }
 }
 fn write_with_timeout(input: &mut ChildStdin, bytes: &[u8]) -> Result<()> {

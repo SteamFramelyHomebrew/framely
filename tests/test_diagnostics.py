@@ -24,17 +24,17 @@ class DiagnosticsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)
             session = root/'runtime/1000/framely-session-12'
-            for area, names in [('receive', ('airplay','receiver')), ('cast', ('stream',))]:
+            for area, names in [('receive', ('airplay','receiver')), ('cast', ('stream','recording'))]:
                 directory=session/area
                 directory.mkdir(parents=True)
                 for name in names:
                     (directory/(name+'.log')).write_text(name+' current')
                     (directory/(name+'.failed.log')).write_text(name+' previous failure token=PRIVATE_TOKEN')
-                for name in ['frame.bin','video.mp4','events.sock','session.accept','access.json','unknown.log']:
+                for name in ['frame.bin','video.mp4','events.sock','session.accept','access.json','unknown.log','recording-raw.log','recording-raw.progress']:
                     (directory/name).write_text('DO_NOT_EXPORT')
             (session/'receive/symlink.log').symlink_to(session/'receive/access.json')
             archive=self.archive(root)
-            for area,names in [('receive',('airplay','receiver')),('cast',('stream',))]:
+            for area,names in [('receive',('airplay','receiver')),('cast',('stream','recording'))]:
                 for name in names:
                     prefix='casting/1000/framely-session-12/'+area+'/'+name
                     self.assertIn(prefix+'.log',archive.namelist())
@@ -148,6 +148,8 @@ class DiagnosticsTests(unittest.TestCase):
             archive = zipfile.ZipFile(io.BytesIO(base64.b64decode(result['data'])))
             text = archive.read('apk/android-live/lepton-active.log').decode()
             self.assertIn('RUNNING_LOCKED', text)
+            self.assertIn([str(root / 'current/lib/media/ffmpeg'), '-version'], calls)
+            self.assertNotIn(['ffmpeg', '-version'], calls)
             executions = [a for a in calls if 'exec' in a]
             self.assertEqual(len(executions), 1)
             self.assertEqual(executions[0][:4], ['runuser','-u','teststeam','--'])
@@ -159,6 +161,31 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertEqual(len(inspections), 1)
             self.assertIn('{{.Name}} {{json .State}}', inspections[0])
             self.assertEqual(inspections[0][-2:], ['lepton-active', 'lepton-stopped'])
+
+    def test_registered_steam_launch_survives_old_stopped_containers(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root/'steam-user').write_text('teststeam')
+            home = root/'user'
+            apk = home/'.local/share/framely/apk-manager'
+            apk.mkdir(parents=True)
+            (apk/'state.json').write_text(json.dumps({'records': {'game': {
+                'steamLaunch': True, 'steamAppId': 2147483649}}}))
+            user = SimpleNamespace(pw_name='teststeam', pw_dir=str(home), pw_uid=1000)
+            def run(args, **kwargs):
+                if 'ps' in args:
+                    for i in range(70):
+                        kwargs['stdout'].write(f'lepton-old{i}\tExited (137)\n'.encode())
+                    kwargs['stdout'].write(b'lepton-steamlaunch-2147483649\tExited (137)\n')
+                if 'inspect' in args:
+                    self.assertIn('lepton-steamlaunch-2147483649', args)
+                    self.assertNotIn('lepton-old69', args)
+                    kwargs['stdout'].write(b'recent failure')
+                return SimpleNamespace(returncode=0)
+            with mock.patch.object(diag.pwd,'getpwnam',return_value=user), mock.patch.object(diag.subprocess,'run',side_effect=run):
+                result = diag.collect(root, runtime=root/'runtime')
+            archive = zipfile.ZipFile(io.BytesIO(base64.b64decode(result['data'])))
+            self.assertEqual(archive.read('apk/container-states.txt'), b'recent failure')
 
     def test_saved_crashes_survive_busy_contexts_and_read_failures_are_reported(self):
         import os

@@ -14,14 +14,34 @@
     "url": "https://gstreamer.freedesktop.org/src/gst-libav/gst-libav-1.24.13.tar.xz",
     "sha256": "150e2b70588fa32a1294f42665756f2175417ce4b5988e2c2081b683719aa6c1"
   },
-  "ffmpeg-build-api": {
-    "version": "7.0",
-    "url": "https://ffmpeg.org/releases/ffmpeg-7.0.tar.xz",
-    "sha256": "4426a94dd2c814945456600c8adfc402bee65ec14a70e8c531ec9a2cd651da7b"
+  "ffmpeg": {
+    "version": "7.1.5",
+    "url": "https://ffmpeg.org/releases/ffmpeg-7.1.5.tar.xz",
+    "sha256": "de668509caf9e35e3cd162473441fdb29538c6d96ed080292b3cf9e6fc5d558f"
   },
   "gst-plugins-good": {
     "version": "1.24.13",
     "url": "https://gstreamer.freedesktop.org/src/gst-plugins-good/gst-plugins-good-1.24.13.tar.xz",
     "sha256": "574ac6f9fd84b32eb04e80572391d6762df6f9802a47bc0386cd6cc48c14d08b"
+  },
+  "x264": {
+    "version": "0.164.3108+git31e19f9",
+    "url": "https://deb.debian.org/debian/pool/main/x/x264/x264_0.164.3108+git31e19f9.orig.tar.gz",
+    "sha256": "41606cb8e788a7f8c4514290646d4ba5c7bc68d9e1ccd1a73f446a90546913eb"
+  },
+  "x265": {
+    "version": "4.1",
+    "url": "https://deb.debian.org/debian/pool/main/x/x265/x265_4.1.orig.tar.xz",
+    "sha256": "85abb8a850000bf693947459c42a666a3ecd6de10a2ac6b3c6647554b14d3270"
+  },
+  "libvpx": {
+    "version": "1.15.0",
+    "url": "https://deb.debian.org/debian/pool/main/libv/libvpx/libvpx_1.15.0.orig.tar.xz",
+    "sha256": "a6cfd199c5c567cfa4e6d991ec36690d9af801585b5db959c1494b5b15f821a5"
+  },
+  "opus": {
+    "version": "1.5.2",
+    "url": "https://deb.debian.org/debian/pool/main/o/opus/opus_1.5.2.orig.tar.gz",
+    "sha256": "65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1"
   }
 }

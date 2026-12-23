@@ -13,6 +13,10 @@ with tempfile.TemporaryDirectory(prefix='framely-media-test-') as directory:
     for element in ['framelyvideosink','framelyaudiosink','level','pulsesink','videoflip','souphttpsrc','qtdemux','hlsdemux2','aacparse']:
         result=subprocess.run(['gst-inspect-1.0','--exists',element],env=env,capture_output=True)
         assert result.returncode==0,f'Required receive element unavailable: {element}'
+    # --exists only checks the registry. Construct and release the audio
+    # sink in a process that has never created the video class.
+    subprocess.run(['gst-inspect-1.0', 'framelyaudiosink'], env=env,
+                   stdout=subprocess.DEVNULL, check=True, timeout=10)
     test_name=f'Framely test {os.getpid()}'
     airplay=subprocess.Popen([str(binaries/'uxplay'),'-n',test_name,'-nh','-m','-avdec','-hls','-vs','framelyvideosink','-as','framelyaudiosink'],env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     try:
@@ -58,9 +62,9 @@ with tempfile.TemporaryDirectory(prefix='framely-media-test-') as directory:
     # Exercise the H.264 decoder used by UxPlay desktop mirroring. Raw video
     # alone cannot detect a hardware decoder producing corrupted frames.
     encoded=root/'mirror.h264'
-    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','smptebars=size=320x240:rate=30','-t','1','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-f','h264',str(encoded)],check=True)
+    subprocess.run([str(binaries/'ffmpeg'),'-hide_banner','-loglevel','error','-f','lavfi','-i','smptebars=size=320x240:rate=30','-t','1','-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-f','h264',str(encoded)],check=True)
     subprocess.run(['gst-launch-1.0','-q','filesrc',f'location={encoded}','!','h264parse','!','avdec_h264','!','videoconvert','!','framelyvideosink'],env=env,check=True,timeout=10)
-    reference=subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-i',str(encoded),'-frames:v','1','-pix_fmt','bgra','-f','rawvideo','pipe:1'])
+    reference=subprocess.check_output([str(binaries/'ffmpeg'),'-hide_banner','-loglevel','error','-i',str(encoded),'-frames:v','1','-pix_fmt','bgra','-f','rawvideo','pipe:1'])
     pixels=frame.read_bytes()[16:]
     assert len(pixels)==len(reference) and sum(abs(a-b) for a,b in zip(reference,pixels))/len(reference)<2,'AirPlay mirror decoded colors are corrupted'
     print('PASS: AirPlay H.264 mirroring decoder and received colors')
@@ -75,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='framely-media-test-') as directory:
     audio_env=dict(env,FRAMELY_CAST_ID=audio_token,PULSE_PROP='node.name=framely-test-filter-chain')
     p=subprocess.Popen(['gst-launch-1.0','-q','audiotestsrc','is-live=true','wave=sine','!','audio/x-raw,rate=48000,channels=2','!','framelyaudiosink'],env=audio_env,stderr=subprocess.PIPE)
     def peak():
-        raw=subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-f','pulse','-i',sink_name+'.monitor','-t','0.2','-acodec','pcm_s16le','-f','s16le','pipe:1'])
+        raw=subprocess.check_output([str(binaries/'ffmpeg'),'-hide_banner','-loglevel','error','-f','pulse','-i',sink_name+'.monitor','-t','0.2','-acodec','pcm_s16le','-f','s16le','pipe:1'])
         samples=array.array('h');samples.frombytes(raw);return max(map(abs,samples),default=0)
     try:
         event=json.loads(events.recv(4096))
@@ -95,7 +99,7 @@ with tempfile.TemporaryDirectory(prefix='framely-media-test-') as directory:
     for source in Path(args.upnp).glob('*.xml'):shutil.copyfile(source,xml/source.name)
     services=''.join(f'<service><serviceType>urn:schemas-upnp-org:service:{s}:1</serviceType><serviceId>urn:upnp-org:serviceId:{s}</serviceId><SCPDURL>/{s}.xml</SCPDURL><controlURL>/{s}/control</controlURL><eventSubURL>/{s}/event</eventSubURL></service>' for s in ['AVTransport','RenderingControl','ConnectionManager'])
     (xml/'device.xml').write_text(f'<root xmlns="urn:schemas-upnp-org:device-1-0"><specVersion><major>1</major><minor>0</minor></specVersion><device><deviceType>urn:schemas-upnp-org:device:MediaRenderer:1</deviceType><friendlyName>Framely test</friendlyName><manufacturer>Framely</manufacturer><modelName>Test</modelName><UDN>uuid:56ce7555-6baf-4360-bbd6-61a32b06b6aa</UDN><serviceList>{services}</serviceList></device></root>')
-    subprocess.run(['ffmpeg','-hide_banner','-loglevel','error','-f','lavfi','-i','smptebars=size=320x240:rate=10','-t','8','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',str(root/'video.mp4')],check=True)
+    subprocess.run([str(binaries/'ffmpeg'),'-hide_banner','-loglevel','error','-f','lavfi','-i','smptebars=size=320x240:rate=10','-t','8','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',str(root/'video.mp4')],check=True)
     class Handler(SimpleHTTPRequestHandler):
         def __init__(self,*a,**k):super().__init__(*a,directory=directory,**k)
         def log_message(self,*a):pass
@@ -168,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='framely-media-test-') as directory:
         # Decode a known static color pattern through the actual receive pipeline.
         # A frame with the right size can still contain green/corrupted pixels.
         import fcntl
-        reference=subprocess.check_output(['ffmpeg','-hide_banner','-loglevel','error','-i',str(root/'video.mp4'),'-frames:v','1','-pix_fmt','bgra','-f','rawvideo','pipe:1'])
+        reference=subprocess.check_output([str(binaries/'ffmpeg'),'-hide_banner','-loglevel','error','-i',str(root/'video.mp4'),'-frames:v','1','-pix_fmt','bgra','-f','rawvideo','pipe:1'])
         with frame.open('rb') as captured:
             fcntl.flock(captured,fcntl.LOCK_SH);captured.read(16);pixels=captured.read()
         assert sum(abs(a-b) for a,b in zip(reference,pixels))/len(reference)<2,'DLNA decoded colors are corrupted'

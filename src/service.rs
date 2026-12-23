@@ -249,7 +249,7 @@ impl Service {
     }
     fn plugin(&self, id: &str) -> Result<&Installed> {
         valid_id(id)?;
-        self.db.plugins.get(id).context("Plugin not installed")
+        self.db.plugins.get(id).with_context(|| format!("Plugin not installed: {id}"))
     }
     fn active(&self, id: &str) -> Result<&Installed> {
         ensure!(self.agreement_accepted(), "请先同意用户协议和隐私声明");
@@ -2777,9 +2777,11 @@ pub fn serve(root: &Path, socket: &Path, manager: u32) -> Result<()> {
         stream.set_read_timeout(Some(Duration::from_secs(90)))?;
         let core = core.clone();
         std::thread::spawn(move || {
+            let mut request_method = String::new();
             let result = (|| -> Result<Value> {
                 let request = ipc::read(&mut stream)?;
                 let method = request["method"].as_str().context("Missing method")?;
+                request_method.extend(method.chars().take(96));
                 ensure!(
                     method != "system.uninstall.prepare" || cred.uid == 0,
                     "Uninstall requires root"
@@ -2791,7 +2793,7 @@ pub fn serve(root: &Path, socket: &Path, manager: u32) -> Result<()> {
                 dispatch(&core, method, request["params"].clone())
             })();
             if let Err(error) = &result {
-                eprintln!("Framely request failed: {error:#}");
+                eprintln!("Framely request {request_method:?} failed: {error:#}");
             }
             let response = ipc::response(result);
             let _ = ipc::write(&mut stream, &response);

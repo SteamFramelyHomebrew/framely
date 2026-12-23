@@ -13,7 +13,8 @@ use std::{
 #[derive(Clone)]
 pub struct Mount {
     pub direct: bool,
-    pub source: String,
+    // Keep the preference separate from the actual device used by this container.
+    requested_source: String,
     pub context: String,
     pub token: String,
     pub event: PathBuf,
@@ -137,45 +138,48 @@ pub fn current(context: &str) -> Option<Mount> {
     }
     bridges.contexts.get(context).map(|b| b.mount.clone())
 }
-pub fn prepare(
+fn gamepad_event(line: &str, direct: bool) -> Result<Option<PathBuf>> {
+    if direct && line.trim() == "NO_STEAM_OUTPUT" {
+        return Ok(None);
+    }
+    let event = PathBuf::from(line.trim());
+    ensure!(
+        valid_node(&event) && fs::metadata(&event)?.file_type().is_char_device(),
+        "Invalid gamepad event device"
+    );
+    Ok(Some(event))
+}
+
+// Only an explicit "no passthrough device" response permits a second attempt.
+// An existing or disconnected mount must never change identity in place.
+fn with_steam_fallback<T>(
+    source: &str,
+    context: &str,
+    mut start: impl FnMut(&str) -> Result<Option<T>>,
+) -> Result<Option<T>> {
+    match start(source)? {
+        None if source == "steam-direct" => {
+            eprintln!("No Steam Input output for {context}; trying the virtual Steam Input bridge");
+            match start("steam") {
+                Ok(bridge) => Ok(bridge),
+                Err(error) => {
+                    eprintln!("Virtual gamepad unavailable for {context}: {error:#}; starting without input");
+                    Ok(None)
+                }
+            }
+        }
+        result => Ok(result),
+    }
+}
+
+fn start_bridge(
     storage: &Path,
     context: &str,
     source: &str,
+    mode: &str,
     rumble: bool,
     threshold: u8,
-) -> Result<Mount> {
-    ensure!(
-        matches!(source, "steam" | "frame" | "steam-direct"),
-        "Invalid gamepad input source"
-    );
-    ensure!(SESSION.load(std::sync::atomic::Ordering::Relaxed),"Gamepad launch requires the UI session; open the APK from the management panel or launcher");
-    ensure!(
-        unsafe { libc::geteuid() } != 0,
-        "Gamepad input must run as the Steam session user"
-    );
-    ensure!(
-        (1..=100).contains(&threshold),
-        "Invalid gamepad trigger threshold"
-    );
-    let current = current(context);
-    {
-        let mut bridges = BRIDGE.lock().unwrap();
-        bridges.active = None;
-        for bridge in bridges.contexts.values_mut() {
-            bridge.pause()?;
-        }
-        if let Some(bridge) = bridges.contexts.get_mut(context) {
-            bridge.package = None;
-            writeln!(bridge.input, "trigger-threshold {threshold}")?;
-        }
-    }
-    if let Some(mount) = current {
-        ensure!(
-            mount.source == source,
-            "Controller source changed; close and restart this container"
-        );
-        return Ok(mount);
-    }
+) -> Result<Option<Bridge>> {
     let exe = std::env::current_exe()?;
     let distribution = exe
         .parent()
@@ -184,7 +188,7 @@ pub fn prepare(
     let helper = distribution.join("lib/openvr/framely-gamepad");
     let grab = distribution.join("lib/openvr/libframely-gamepad-grab.so");
     let manifest = distribution.join("share/input/gamepad/actions.json");
-    let direct = source == "steam-direct";
+    let direct = mode == "steam-direct";
     let layout = distribution.join(if direct {
         "share/input/gamepad/Vendor_28de_Product_11ff.kl"
     } else {
@@ -209,11 +213,16 @@ pub fn prepare(
         }))?,
     )?;
     fs::set_permissions(&app_manifest, fs::Permissions::from_mode(0o600))?;
-    let log = fs::OpenOptions::new()
+    let mut log = fs::OpenOptions::new()
         .append(true)
         .create(true)
         .mode(0o600)
         .open(storage.join("logs/gamepad.log"))?;
+    writeln!(
+        log,
+        "[{}] preparing {mode} for {context}",
+        crate::service::now_ms()
+    )?;
     let home = crate::steam::home()?;
     let steam = if home.join(".local/share/Steam").exists() {
         home.join(".local/share/Steam")
@@ -221,7 +230,7 @@ pub fn prepare(
         home.join(".steam/steam")
     };
     let mut child = Command::new(helper)
-        .env("FRAMELY_GAMEPAD_SOURCE", source)
+        .env("FRAMELY_GAMEPAD_SOURCE", mode)
         .env("FRAMELY_GAMEPAD_READY", &ready)
         .env("FRAMELY_GAMEPAD_TRIGGER_THRESHOLD", threshold.to_string())
         .env("FRAMELY_GAMEPAD_RUMBLE", if rumble { "1" } else { "0" })
@@ -254,12 +263,11 @@ pub fn prepare(
     let event = rx
         .recv_timeout(Duration::from_secs(8))
         .context("Gamepad input did not become ready")
-        .and_then(|v| v.map_err(Into::into))
-        .map(|s| PathBuf::from(s.trim()));
+        .and_then(|v| v.map_err(Into::into));
     let mut bridge = Bridge {
         mount: Mount {
             direct,
-            source: source.into(),
+            requested_source: source.into(),
             context: context.into(),
             token,
             event: PathBuf::new(),
@@ -272,12 +280,58 @@ pub fn prepare(
         package: None,
         enabled: false,
     };
-    let event = event?;
-    ensure!(
-        valid_node(&event) && fs::metadata(&event)?.file_type().is_char_device(),
-        "Invalid gamepad event device"
-    );
+    let Some(event) = gamepad_event(&event?, direct)? else {
+        return Ok(None);
+    };
     bridge.mount.event = event;
+    Ok(Some(bridge))
+}
+
+pub fn prepare(
+    storage: &Path,
+    context: &str,
+    source: &str,
+    rumble: bool,
+    threshold: u8,
+) -> Result<Option<Mount>> {
+    ensure!(
+        matches!(source, "steam" | "frame" | "steam-direct"),
+        "Invalid gamepad input source"
+    );
+    ensure!(SESSION.load(std::sync::atomic::Ordering::Relaxed),"Gamepad launch requires the UI session; open the APK from the management panel or launcher");
+    ensure!(
+        unsafe { libc::geteuid() } != 0,
+        "Gamepad input must run as the Steam session user"
+    );
+    ensure!(
+        (1..=100).contains(&threshold),
+        "Invalid gamepad trigger threshold"
+    );
+    let current = current(context);
+    {
+        let mut bridges = BRIDGE.lock().unwrap();
+        bridges.active = None;
+        for bridge in bridges.contexts.values_mut() {
+            bridge.pause()?;
+        }
+        if let Some(bridge) = bridges.contexts.get_mut(context) {
+            bridge.package = None;
+            writeln!(bridge.input, "trigger-threshold {threshold}")?;
+        }
+    }
+    if let Some(mount) = current {
+        ensure!(
+            mount.requested_source == source,
+            "Controller source changed; close and restart this container"
+        );
+        return Ok(Some(mount));
+    }
+    let Some(bridge) = with_steam_fallback(source, context, |mode| {
+        start_bridge(storage, context, source, mode, rumble, threshold)
+    })?
+    else {
+        return Ok(None);
+    };
     let mount = bridge.mount.clone();
     BRIDGE
         .lock()
@@ -329,7 +383,7 @@ pub fn prepare(
             }
         });
     });
-    Ok(mount)
+    Ok(Some(mount))
 }
 pub fn activate(context: &str, package: &str) -> Result<()> {
     let mount = current(context).context("Gamepad input is no longer running")?;
@@ -382,6 +436,46 @@ fn valid_node(p: &Path) -> bool {
 mod tests {
     use super::*;
     #[test]
+    fn missing_passthrough_tries_only_the_steam_input_bridge() {
+        let mut attempts = Vec::new();
+        let result = with_steam_fallback("steam-direct", "ctx", |mode| {
+            attempts.push(mode.to_owned());
+            Ok((mode == "steam").then_some("virtual"))
+        })
+        .unwrap();
+        assert_eq!(attempts, ["steam-direct", "steam"]);
+        assert_eq!(result, Some("virtual"));
+        let unavailable = with_steam_fallback("steam-direct", "ctx", |mode| {
+            ensure!(mode != "steam", "uinput unavailable");
+            Ok(None::<()>)
+        })
+        .unwrap();
+        assert!(unavailable.is_none());
+    }
+    #[test]
+    fn configured_sources_and_unexpected_errors_do_not_switch_modes() {
+        for source in ["frame", "steam", "steam-direct"] {
+            let result = with_steam_fallback(source, "ctx", |mode| {
+                assert_eq!(mode, source);
+                Ok(Some(1))
+            })
+            .unwrap();
+            assert_eq!(result, Some(1));
+            assert!(with_steam_fallback::<()>(source, "ctx", |mode| {
+                assert_eq!(mode, source);
+                anyhow::bail!("invalid helper response")
+            })
+            .is_err());
+        }
+    }
+    #[test]
+    fn missing_direct_output_does_not_block_android_startup() {
+        assert!(gamepad_event("NO_STEAM_OUTPUT\n", true).unwrap().is_none());
+        assert!(gamepad_event("NO_STEAM_OUTPUT\n", false).is_err());
+        assert!(gamepad_event("", true).is_err());
+        assert!(gamepad_event("/dev/null", true).is_err());
+    }
+    #[test]
     fn temporary_game_handoffs_neutralize_input_without_disconnect() {
         let directory = tempfile::tempdir().unwrap();
         let mut child = Command::new("sh")
@@ -399,7 +493,7 @@ mod tests {
         let mut bridge = Bridge {
             mount: Mount {
                 direct: false,
-                source: "steam".into(),
+                requested_source: "steam".into(),
                 context: "test".into(),
                 token: "same-device".into(),
                 event: PathBuf::from("/dev/input/event999"),

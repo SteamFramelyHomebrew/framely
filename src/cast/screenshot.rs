@@ -89,8 +89,8 @@ impl Drop for PreparedScreen {
     }
 }
 
-fn steamvr() -> Result<DynamicImage> {
-    let output=Command::new("ffmpeg").args(["-hide_banner","-loglevel","error","-nostdin","-f","v4l2","-i","/dev/video99","-frames:v","1","-f","image2pipe","-c:v","png","pipe:1"])
+fn steamvr(binaries: &Path) -> Result<DynamicImage> {
+    let output=super::ffmpeg(binaries)?.args(["-hide_banner","-loglevel","error","-nostdin","-f","v4l2","-i","/dev/video99","-frames:v","1","-f","image2pipe","-c:v","png","pipe:1"])
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).output().context("无法启动 SteamVR 截图采集")?;
     ensure!(output.status.success(),"SteamVR 截图失败：{}",String::from_utf8_lossy(&output.stderr).trim());
     let image=image::load_from_memory_with_format(&output.stdout,ImageFormat::Png)?;
@@ -101,7 +101,7 @@ fn steamvr() -> Result<DynamicImage> {
 pub fn capture(settings: &Settings, binaries: &Path, panel_socket: Option<&Path>, crop: Option<Crop>) -> Result<DynamicImage> {
     let image=match settings.source {
         Source::Screen=>screen(settings,binaries,panel_socket.context("缺少屏幕采集助手连接")?)?,
-        Source::SteamVR=>steamvr()?,
+        Source::SteamVR=>steamvr(binaries)?,
     };
     match crop {Some(crop)=>crop.apply(image),None=>Ok(image)}
 }

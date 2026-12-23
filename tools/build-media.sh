@@ -22,6 +22,7 @@ cp "$capture_target/release/framely-capture" "$capture_target/release/framely-pa
 [[ ${FRAMELY_CAPTURE_ONLY:-0} != 1 ]] || exit 0
 # Native dependencies use the target system's GStreamer and GUPnP libraries.
 python3 tools/fetch-media.py
+bash tools/build-ffmpeg.sh
 bash tools/build-gst-libav.sh
 bash tools/build-gst-good.sh
 python3 media/patch-uxplay.py media/source/UxPlay-1.73.7

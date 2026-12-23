@@ -3,7 +3,7 @@ use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     fs,
-    io::Read,
+    io::{Read, Write},
     os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -91,7 +91,10 @@ impl Casting {
             .find_map(|p| p.try_wait().ok().flatten());
         if let Some(code) = exited {
             self.error = Some(format!("串流进程已退出：{code}"));
-            self.stop_workers();
+            if self.recording.is_some() {
+                self.recording_error = Some(format!("采集进程已退出，录制中断（{code}）"));
+            }
+            self.stop_workers("unexpected exit");
             super::retain_failed_log(&self.directory, "stream");
         }
     }
@@ -110,17 +113,44 @@ impl Casting {
         ensure!(self.recording.is_none() || self.active_settings.as_ref().is_some_and(|s|s.same_capture(settings)), "请先停止录制再调整取景");
         Ok(())
     }
+    fn recording_event(&self, event: &str, failed: bool) {
+        if let Ok(mut file) = fs::OpenOptions::new().append(true).create(true)
+            .open(self.directory.join("recording.log")) {
+            let _ = writeln!(file, "[{}] {event}", crate::service::now_ms());
+            if failed {
+                super::retain_failed_log(&self.directory, "recording");
+            }
+        }
+    }
     pub fn record(&mut self, settings: &Settings, panel_socket: Option<&Path>, output: &Path) -> Result<Value> {
         ensure!(!self.region.editing, "请先关闭画幅调整窗口");
         self.status();
         ensure!(self.preview_restore.is_none(), "取景预览期间不能录制");
         ensure!(self.recording.is_none(), "录制已在运行");
+        self.recording_error = None;
+        self.recording_path = None;
         let capture_started = self.started.is_none();
-        if capture_started {
-            self.start_capture(settings, panel_socket, false)?;
+        fs::create_dir_all(&self.directory)?;
+        fs::set_permissions(&self.directory, fs::Permissions::from_mode(0o700))?;
+        let _ = fs::write(self.directory.join("recording.log"), []);
+        self.recording_event(&format!(
+            "start source={:?} codec={} size={}x{} fps={} system_audio={} microphone={} reuse_capture={}",
+            settings.source, settings.codec.name(), settings.width, settings.height, settings.fps,
+            settings.system_audio, settings.microphone, !capture_started
+        ), false);
+        let result = (|| {
+            if capture_started {
+                self.start_capture(settings, panel_socket, false)?;
+            }
+            self.start_recording(output)
+        })();
+        if let Err(error) = &result {
+            self.recording_error = Some(format!("{error:#}"));
+            self.recording_event(&format!("start failed: {error:#}"), true);
+            if capture_started { self.stop_workers("recording failed"); }
+        } else {
+            self.recording_event("writing MP4", false);
         }
-        let result = self.start_recording(output);
-        if result.is_err() && capture_started { self.stop_workers(); }
         result
     }
     fn start_recording(&mut self, output: &Path) -> Result<Value> {
@@ -128,22 +158,28 @@ impl Casting {
         ensure!(self.started.is_some(), "请先开始串流");
         ensure!(self.preview_restore.is_none(), "取景预览期间不能录制");
         ensure!(self.recording.is_none(), "录制已在运行");
-        self.recording_error = None;
-        match super::recording::Recording::start(self.rtsp_port, &self.directory, output, self.codec()) {
-            Ok(recording) => {self.recording = Some(recording); Ok(self.recording_status())},
-            Err(error) => {self.recording_error = Some(format!("{error:#}")); Err(error)}
-        }
+        self.recording = Some(super::recording::Recording::start(&self.binaries, self.rtsp_port, &self.directory, output, self.codec())?);
+        Ok(self.recording_status())
     }
     pub fn stop_recording(&mut self) -> Result<Value> {
         let result = self.finish_recording();
-        if !self.streaming {self.stop_workers();}
+        if !self.streaming {self.stop_workers("recording stopped");}
         result
     }
     fn finish_recording(&mut self) -> Result<Value> {
         if let Some(mut recording) = self.recording.take() {
             match recording.finish() {
-                Ok(path) => self.recording_path = Some(path),
-                Err(error) => {self.recording_error = Some(format!("{error:#}")); return Err(error);}
+                Ok(path) => {
+                    let bytes = fs::metadata(&path).map(|m| m.len()).unwrap_or_default();
+                    let error = self.recording_error.as_deref().unwrap_or_default();
+                    self.recording_event(&format!("closed bytes={bytes} {error}"), !error.is_empty());
+                    self.recording_path = Some(path);
+                },
+                Err(error) => {
+                    self.recording_error = Some(format!("{error:#}"));
+                    self.recording_event(&format!("finish failed: {error:#}"), true);
+                    return Err(error);
+                }
             }
         }
         Ok(self.recording_status())
@@ -151,32 +187,40 @@ impl Casting {
     pub fn stop_recording_id(&mut self, id: &str) {
         if self.recording.as_ref().is_some_and(|r|r.id == id) {let _ = self.stop_recording();}
     }
-    fn stop_workers(&mut self) {
+    fn stop_workers(&mut self, reason: &str) {
         let _ = self.finish_recording();
-        for child in &mut self.workers {
-            if child.try_wait().ok().flatten().is_some() {
-                continue;
+        self.stop_vp8();
+        // MediaMTX is always spawned first. Give publishers time to flush
+        // their final RTSP packets before closing the local server.
+        if let Some((server, publishers)) = self.workers.split_first_mut() {
+            let mut log = fs::OpenOptions::new().append(true)
+                .open(self.directory.join("stream.log")).ok();
+            if let Some(file) = &mut log {
+                let _ = writeln!(file, "[{}] stopping: {reason}", crate::service::now_ms());
             }
-            // Each worker owns a process group, including its media children.
-            unsafe {
-                libc::kill(-(child.id() as i32), libc::SIGTERM);
-            }
-        }
-        let deadline = Instant::now() + Duration::from_secs(2);
-        for child in &mut self.workers {
-            while child.try_wait().ok().flatten().is_none() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            if child.try_wait().ok().flatten().is_none() {
-                unsafe {
-                    libc::kill(-(child.id() as i32), libc::SIGKILL);
+            for group in [publishers, std::slice::from_mut(server)] {
+                let deadline = Instant::now() + Duration::from_secs(1);
+                for child in group.iter_mut() {
+                    if matches!(child.try_wait(), Ok(None)) {
+                        unsafe { libc::kill(-(child.id() as i32), libc::SIGTERM); }
+                    }
+                }
+                for child in group {
+                    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    if matches!(child.try_wait(), Ok(None)) {
+                        unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL); }
+                    }
+                    let status = child.wait();
+                    if let (Some(file), Ok(code)) = (&mut log, status) {
+                        let _ = writeln!(file, "[{}] worker {}: {code}", crate::service::now_ms(), child.id());
+                    }
                 }
             }
-            let _ = child.wait();
         }
         self.workers.clear();
         self.dlna_started = false;
-        self.stop_vp8();
         self.active_settings = None;
         self.region.invalidate();
         self.started = None;
@@ -206,7 +250,7 @@ impl Casting {
             .context("Missing capture settings")?;
         let source = format!("rtsp://127.0.0.1:{}/headset", self.rtsp_port);
         let target = format!("rtsp://127.0.0.1:{}/headset_vp8", self.rtsp_port);
-        self.spawn(Command::new("ffmpeg").args([
+        self.spawn(super::ffmpeg(&self.binaries)?.args([
             "-hide_banner",
             "-loglevel",
             "warning",
@@ -331,7 +375,7 @@ impl Casting {
         }
         let source = format!("rtsp://127.0.0.1:{}/headset", self.rtsp_port);
         let target = format!("rtsp://127.0.0.1:{}/dlna", self.rtsp_port);
-        let mut command=Command::new("ffmpeg");command.args([
+        let mut command=super::ffmpeg(&self.binaries)?;command.args([
             "-hide_banner",
             "-loglevel",
             "warning",
@@ -369,7 +413,7 @@ impl Casting {
     }
     pub fn stop(&mut self) -> Value {
         self.preview_restore = None;
-        self.stop_workers();
+        self.stop_workers("stop requested");
         self.error = None;
         json!(true)
     }
@@ -395,7 +439,7 @@ impl Casting {
         ensure!(self.recording.is_none(), "请先停止录制再调整取景");
         ensure!(self.preview_restore.is_none(), "取景预览已在运行");
         let restore = self.active_settings.clone();
-        self.stop_workers();
+        self.stop_workers("preview started");
         let mut reference = settings.clone();
         reference.source = Source::Screen;
         reference.codec = Codec::H264;
@@ -415,7 +459,7 @@ impl Casting {
     }
     pub fn end_preview(&mut self) -> Result<Option<Settings>> {
         let restore = self.preview_restore.take().context("没有正在运行的取景预览")?;
-        self.stop_workers();
+        self.stop_workers("preview ended");
         self.error = None;
         Ok(restore)
     }
@@ -467,7 +511,7 @@ impl Casting {
                 }
             }
             self.error = Some(format!("{e:#}\n{}", detail.trim()));
-            self.stop_workers();
+            self.stop_workers("startup failed");
             super::retain_failed_log(&self.directory, "stream");
             return Err(anyhow::anyhow!(self.error.clone().unwrap()));
         }
@@ -498,7 +542,7 @@ impl Casting {
             }
             std::thread::sleep(Duration::from_millis(30));
         }
-        let mut ffmpeg = Command::new("ffmpeg");
+        let mut ffmpeg = super::ffmpeg(&self.binaries)?;
         ffmpeg.args(["-hide_banner", "-loglevel", "warning", "-nostdin"]);
         let mut captured = None;
         if s.source == Source::Screen {
@@ -679,7 +723,7 @@ impl Casting {
 }
 impl Drop for Casting {
     fn drop(&mut self) {
-        self.stop_workers();
+        self.stop_workers("session closed");
     }
 }
 
@@ -746,7 +790,10 @@ fn map_audio(command: &mut Command, system_audio: bool, microphone: bool) -> boo
 }
 
 fn video_packet_timestamps(fps: u32) -> String {
-    format!("setts=time_base=1/{fps}:pts=N:dts=N:duration=1")
+    // FFmpeg 9 rescales expressions when setts specifies an output time_base.
+    // N input ticks then round to zero for thousands of frames. Keep the
+    // demuxer's time base and express each frame in its ticks on all versions.
+    format!("setts=ts=N/({fps}*TB):duration=1/({fps}*TB)")
 }
 
 pub fn bind_to_session(command: &mut Command) {
@@ -760,9 +807,26 @@ pub fn bind_to_session(command: &mut Command) {
 mod tests {
     use super::*;
     #[test]
+    fn publishers_finish_before_rtsp_server_stops() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cast = Casting::new(root.path().into(), root.path().into());
+        for name in ["server", "publisher"] {
+            cast.spawn(Command::new("sh").current_dir(root.path())
+                .args(["-c", &format!("trap 'echo {name} >> order; exit 0' TERM; touch {name}; while :; do sleep 5; done")])).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while !root.path().join(name).exists() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+        cast.stop();
+        assert_eq!(fs::read_to_string(root.path().join("order")).unwrap(), "publisher\nserver\n");
+        assert!(fs::read_to_string(root.path().join("stream.log")).unwrap().contains("stop requested"));
+    }
+    #[test]
     fn audio_mapping_generates_monotonic_timestamps() {
         let arguments = |system_audio, microphone| {
-            let mut command = Command::new("ffmpeg");
+            let mut command = Command::new("test-audio-args");
             let enabled = map_audio(&mut command, system_audio, microphone);
             let arguments = command
                 .get_args()
@@ -878,12 +942,31 @@ mod tests {
         let end=Instant::now()+Duration::from_secs(3);
         while cast.recording.is_some()&&Instant::now()<end {cast.maintain();std::thread::sleep(Duration::from_millis(25));}
         assert!(cast.recording.is_none());assert!(cast.started.is_some());assert!(cast.recording_error.is_some());
+        let failure = fs::read_to_string(dir.path().join("recording.failed.log")).unwrap();
+        assert!(failure.contains("finish failed") && failure.contains("exit status: 1"));
+        cast.recording = Some(super::super::recording::test_recording(dir.path(), &output, false));
+        cast.recording_error = None;
+        cast.stop_recording().unwrap();
+        assert_eq!(failure, fs::read_to_string(dir.path().join("recording.failed.log")).unwrap());
+    }
+    #[test]
+    fn cast_recording_capture_failure_clears_stale_output_and_logs_reason() {
+        let root = tempfile::tempdir().unwrap();
+        let mut cast = Casting::new(root.path().join("cast"), root.path().into());
+        cast.recording_path = Some(root.path().join("previous.mp4"));
+        assert!(cast.record(&Settings::default(), None, root.path()).is_err());
+        let status = cast.recording_status();
+        assert_eq!(status["active"], false);
+        assert!(status["path"].is_null());
+        assert!(status["error"].as_str().unwrap().contains("缺少内置媒体服务"));
+        let failure = fs::read_to_string(cast.directory.join("recording.failed.log")).unwrap();
+        assert!(failure.contains("start failed") && failure.contains("缺少内置媒体服务"));
     }
     #[test]
     fn copied_video_packets_receive_frame_timestamps() {
         assert_eq!(
             video_packet_timestamps(60),
-            "setts=time_base=1/60:pts=N:dts=N:duration=1"
+            "setts=ts=N/(60*TB):duration=1/(60*TB)"
         );
     }
     #[test]
@@ -899,6 +982,58 @@ mod tests {
         let _ = child.kill();
         let _ = child.wait();
         assert!(exited.is_none(), "media ended with its request thread: {exited:?}");
+    }
+    #[test]
+    #[ignore = "requires FFmpeg, ffprobe and MediaMTX; simulates panel output"]
+    fn cast_recording_real_panel_pipeline_restarts() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let output = dir.join("videos");
+        let mtx = fs::canonicalize(std::env::var("FRAMELY_MEDIA_MTX").unwrap()).unwrap();
+        std::os::unix::fs::symlink(&mtx, dir.join("mediamtx")).unwrap();
+        std::os::unix::fs::symlink(mtx.with_file_name("ffmpeg"), dir.join("ffmpeg")).unwrap();
+        let capture = dir.join("framely-capture");
+        fs::write(&capture, r#"#!/bin/sh
+exec "${0%/*}/ffmpeg" -v error -nostdin -re -f lavfi -i testsrc2=size=320x240:rate=60 \
+  -c:v libx264 -preset ultrafast -tune zerolatency -g 60 -f h264 pipe:1
+"#).unwrap();
+        fs::set_permissions(&capture, fs::Permissions::from_mode(0o700)).unwrap();
+        let socket = dir.join("panel.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let mut cast = Casting::new(dir.to_owned(), dir.to_owned());
+        let settings = Settings {
+            eye: Eye::Left, width: 320, height: 240, fps: 60, system_audio: false,
+            ..Settings::default()
+        };
+        for _ in 0..2 {
+            let status = cast.record(&settings, Some(&socket), &output).unwrap_or_else(|e| {
+                panic!("{e:#}\n{}", fs::read_to_string(dir.join("stream.log")).unwrap_or_default())
+            });
+            assert_eq!(status["active"], true);
+            std::thread::sleep(Duration::from_millis(1200));
+            let stopped = cast.stop_recording().unwrap();
+            assert!(cast.workers.is_empty());
+            assert_eq!(stopped["path"], status["path"]);
+            let log = fs::read_to_string(dir.join("stream.log")).unwrap();
+            assert!(!log.contains("Non-monotonic DTS"), "video timestamps collapsed");
+            let probe = Command::new("ffprobe")
+                .args(["-v", "error", "-select_streams", "v:0", "-show_packets",
+                    "-show_entries", "packet=dts_time", "-of", "json"])
+                .arg(stopped["path"].as_str().unwrap()).output().unwrap();
+            assert!(probe.status.success(), "{}", String::from_utf8_lossy(&probe.stderr));
+            let packets: Value = serde_json::from_slice(&probe.stdout).unwrap();
+            let times: Vec<f64> = packets["packets"].as_array().unwrap().iter()
+                .map(|p| p["dts_time"].as_str().unwrap().parse().unwrap()).collect();
+            assert!(times.len() >= 30);
+            let elapsed = times.last().unwrap() - times[0];
+            let expected = (times.len() - 1) as f64 / settings.fps as f64;
+            assert!((elapsed - expected).abs() < 0.02, "{elapsed}s vs {expected}s");
+            let decoded = super::super::ffmpeg(dir).unwrap().args(["-v", "error", "-xerror", "-i"])
+                .arg(stopped["path"].as_str().unwrap())
+                .args(["-map", "0:v:0", "-f", "framemd5", "-"]).output().unwrap();
+            assert!(decoded.status.success(), "{}", String::from_utf8_lossy(&decoded.stderr));
+            assert!(String::from_utf8_lossy(&decoded.stdout).lines().filter(|s| !s.starts_with('#')).count() >= 20);
+        }
     }
     #[test]
     #[ignore = "requires Steam Frame, FFmpeg and the packaged media workers"]

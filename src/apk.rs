@@ -3456,13 +3456,13 @@ progress(json!({"phase":"starting"}));installer_started=true;start(home,&c,Some(
                                 }
                             }
                             let gamepad = if db.gamepad_enabled {
-                                Some(crate::gamepad::prepare(
+                                crate::gamepad::prepare(
                                     &root(home),
                                     &c.name,
                                     &db.gamepad_source,
                                     db.gamepad_rumble,
                                     db.gamepad_trigger_threshold,
-                                )?)
+                                )?
                             } else {
                                 None
                             };

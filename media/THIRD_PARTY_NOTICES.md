@@ -14,10 +14,10 @@
   `patch-uxplay.py` adds session-end events and enforces one sending device.
   Releases include the patched source archive, build recipe and UxPlay/llhttp licenses.
 - [gst-libav](https://gstreamer.freedesktop.org/modules/gst-libav.html), LGPL-2.1-or-later,
-  is bundled as a GStreamer plugin linked to the installed system FFmpeg libraries.
-  Its version and checksum are pinned; releases include its source and license.
-  CI links against the FFmpeg 7 development API to match SteamOS; that build
-  dependency is pinned but its FFmpeg libraries are not distributed.
+  statically links private [FFmpeg](https://ffmpeg.org/) libraries (LGPL-2.1-or-later).
+  Both versions and checksums are pinned. The release includes both source archives,
+  licenses and a build script for rebuilding and relinking the plugin.
+  接收端 gst-libav 插件静态链接专用的 FFmpeg 库。发布包附带双方的源码、许可和重新链接脚本。
 - [gst-plugins-good](https://gstreamer.freedesktop.org/modules/gst-plugins-good.html),
   LGPL-2.1-or-later, supplies the bundled level, PulseAudio, video filter,
   ISO MP4, HTTP source, HLS and audio parser plugins required by the receive pipelines.
@@ -26,9 +26,17 @@
   AirPlay/RAOP records without changing system Avahi publishing settings.
 - GStreamer and GUPnP are linked as system libraries (LGPL). GStreamer performs
   decoding, audio playback, rotation and pixel aspect correction; GUPnP provides
-  UPnP discovery, SOAP and event subscriptions. FFmpeg is invoked as the installed
-  system executable for SteamVR capture, software encoding and audio muxing.
+  UPnP discovery, SOAP and event subscriptions.
   The GStreamer core, GUPnP and their system libraries are not copied into Framely packages.
+- The standalone `lib/media/ffmpeg` (FFmpeg 7.1.5, GPLv2 build) statically links
+  x264, x265, libvpx and Opus. It uses the system PulseAudio client and zlib.
+  The codec sources, FFmpeg sources, licenses and build scripts ship with each release.
+  To rebuild on ARM64, extract `ffmpeg.tar.xz` and `ffmpeg-codecs.tar.gz` into
+  `share/source/media/source/`, then run `bash share/source/tools/build-ffmpeg.sh`.
+  独立的 FFmpeg 7.1.5 程序采用 GPLv2 构建，静态链接 x264、x265、libvpx 和 Opus，
+  使用系统 PulseAudio 客户端和 zlib。发行包包含源码、许可证和构建脚本。
+  在 ARM64 上重建时，将上述两个压缩包解压到 `share/source/media/source/`，
+  再运行 `bash share/source/tools/build-ffmpeg.sh`。
 - `native/json.hpp` is the existing nlohmann/json dependency (MIT), included with
   the main Framely release notices.
 

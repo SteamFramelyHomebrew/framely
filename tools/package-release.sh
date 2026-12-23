@@ -16,12 +16,14 @@ if [[ ${FRAMELY_USE_PREBUILT_MEDIA:-0} == 1 ]]; then
   else
     [[ -z $(git status --porcelain -- media) ]] || { echo 'Media sources changed; rebuild media.' >&2; exit 1; }
   fi
-  for file in media/bin/framely-panel-grab media/bin/framely-capture media/bin/mediamtx media/bin/uxplay media/bin/framely-receiver media/bin/libgstframely.so media/bin/libgstlibav.so media/bin/LICENSE media/bin/LICENSE.uxplay media/bin/LICENSE.gst-libav media/bin/LICENSE.llhttp media/bin/LICENSE.gst-good media/bin/libgstlevel.so media/bin/libgstpulseaudio.so media/bin/libgstvideofilter.so media/bin/libgstisomp4.so media/bin/libgstsoup.so media/bin/libgstadaptivedemux2.so media/bin/libgstaudioparsers.so; do
+  for file in media/bin/ffmpeg media/bin/framely-panel-grab media/bin/framely-capture media/bin/mediamtx media/bin/uxplay media/bin/framely-receiver media/bin/libgstframely.so media/bin/libgstlibav.so media/bin/LICENSE media/bin/LICENSE.uxplay media/bin/LICENSE.gst-libav media/bin/LICENSE.llhttp media/bin/LICENSE.gst-good media/bin/libgstlevel.so media/bin/libgstpulseaudio.so media/bin/libgstvideofilter.so media/bin/libgstisomp4.so media/bin/libgstsoup.so media/bin/libgstadaptivedemux2.so media/bin/libgstaudioparsers.so; do
     [[ -s $file ]] || { echo "Missing prebuilt media: $file" >&2; exit 1; }
   done
 else
   bash tools/build-media.sh
 fi
+bash tools/check-ffmpeg.sh
+bash tools/check-gst-libav.sh
 binary=${CARGO_TARGET_DIR:-target}/release/framely
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 q2f_java=${Q2F_JAVA_HOME:-target/quest-conversion-jre}
@@ -38,12 +40,19 @@ stage="$base/release/framely-$build_id"
 mkdir -p "$stage"/{bin,lib/cef,lib/openvr,lib/media,share/ui,share/licenses,tools}
 cp "$binary" "$stage/bin/"
 cp media/bin/framely-panel-grab "$stage/bin/"
-cp media/bin/framely-capture media/bin/mediamtx media/bin/uxplay media/bin/framely-receiver media/bin/libgstframely.so media/bin/libgstlibav.so "$stage/lib/media/"
+cp media/bin/ffmpeg media/bin/framely-capture media/bin/mediamtx media/bin/uxplay media/bin/framely-receiver media/bin/libgstframely.so media/bin/libgstlibav.so "$stage/lib/media/"
 cp media/bin/libgst{level,pulseaudio,videofilter,isomp4,soup,adaptivedemux2,audioparsers}.so "$stage/lib/media/"
 cp -a media/bin/upnp "$stage/lib/media/"
 cp media/bin/LICENSE "$stage/share/licenses/mediamtx.txt"
 cp media/bin/LICENSE.uxplay "$stage/share/licenses/uxplay.txt"
 cp media/bin/LICENSE.gst-libav "$stage/share/licenses/gst-libav.txt"
+cp media/source/ffmpeg-7.1.5/COPYING.LGPLv2.1 "$stage/share/licenses/ffmpeg.txt"
+cp media/source/ffmpeg-7.1.5/COPYING.GPLv2 "$stage/share/licenses/ffmpeg-cli.txt"
+cp media/source/x264-0.164.3108+git31e19f9/COPYING "$stage/share/licenses/x264.txt"
+cp media/source/x265_4.1/COPYING "$stage/share/licenses/x265.txt"
+cp media/source/libvpx-1.15.0/LICENSE "$stage/share/licenses/libvpx.txt"
+cp media/source/libvpx-1.15.0/PATENTS "$stage/share/licenses/libvpx-patents.txt"
+cp media/source/opus-1.5.2/COPYING "$stage/share/licenses/opus.txt"
 cp media/bin/LICENSE.gst-good "$stage/share/licenses/gst-plugins-good.txt"
 cp media/bin/LICENSE.llhttp "$stage/share/licenses/uxplay-llhttp.txt"
 cp media/capture/LICENSE.framecorder "$stage/share/licenses/panel-capture.txt"
@@ -51,9 +60,11 @@ cp media/THIRD_PARTY_NOTICES.md "$stage/share/licenses/media-notices.md"
 mkdir -p "$stage/share/source/media/capture" "$stage/share/source/tools" "$stage/share/source/native/vendor"
 cp -a media/native media/upnp media/patch-uxplay.py media/dependencies.json "$stage/share/source/media/"
 cp -a media/capture/src media/capture/shaders media/capture/Cargo.toml media/capture/Cargo.lock media/capture/build.rs media/capture/LICENSE.framecorder "$stage/share/source/media/capture/"
-cp tools/build-media.sh tools/build-gst-libav.sh tools/build-gst-good.sh tools/fetch-media.py "$stage/share/source/tools/"
+cp tools/build-media.sh tools/build-ffmpeg.sh tools/check-ffmpeg.sh tools/build-gst-libav.sh tools/check-gst-libav.sh tools/build-gst-good.sh tools/fetch-media.py "$stage/share/source/tools/"
 cp native/vendor/json.hpp "$stage/share/source/native/vendor/"
 tar -cJf "$stage/share/source/media/gst-plugins-good.tar.xz" -C media/source gst-plugins-good-1.24.13
+tar -czf "$stage/share/source/media/ffmpeg-codecs.tar.gz" -C media/source x264-0.164.3108+git31e19f9 x265_4.1 libvpx-1.15.0 opus-1.5.2
+tar -cJf "$stage/share/source/media/ffmpeg.tar.xz" -C media/source ffmpeg-7.1.5
 tar -cJf "$stage/share/source/media/gst-libav.tar.xz" -C media/source gst-libav-1.24.13
 tar -czf "$stage/share/source/media/uxplay.tar.gz" -C media/source UxPlay-1.73.7
 

@@ -18,7 +18,7 @@ Framecorder 原插件的名称是“面板画面”和“SteamVR 备用画面”
 
 - **单眼画面**：校正镜头畸变，读取 SteamVR 的主力眼或手动选左/右眼。使用实时完整视角预览，拖动取景框移动中心、拖动四角缩放，支持方向键和视野滑杆。开始调整会临时切换共享画面到完整参考视角，应用或取消后恢复之前的串流状态。画幅、分辨率和常见帧率使用预设按钮。
 - **双眼原始画面**：保留扫描方向、双眼布局及镜头畸变。高度由原始比例和输出宽度计算，不使用主力眼或取景设置。
-- **SteamVR**：读取 `/dev/video99`，由头显现有 FFmpeg 缩放、限帧及软件编码。实测输入固定为 RGB3 1920×1080；更改 V4L2 格式不能改变输入尺寸。设置帧率会改变驱动的报告值，但实际独立输入帧仍约 90 fps，因此设置调整的是串流输出。
+- **SteamVR**：读取 `/dev/video99`，由内置 FFmpeg 缩放、限帧及软件编码。实测输入固定为 RGB3 1920×1080；更改 V4L2 格式不能改变输入尺寸。设置帧率会改变驱动的报告值，但实际独立输入帧仍约 90 fps，因此设置调整的是串流输出。
 
 启动一次采集，多个网页观看者共享同一条所选 H.264 或 H.265 + Opus 串流。管理页预览和 `/cast/watch` 使用同源 WHEP 信令代理和 WebRTC；沿用网络面板的登录与 Origin 检查。观看网页的视频占满视口，播放、音量、重连和全屏控件叠加在画面上，并在静止三秒后收起。始终等比显示完整视频，不裁切或拉伸；默认静音便于浏览器自动播放。手机适配安全区域和横竖屏。
 
@@ -40,9 +40,15 @@ DLNA 发送需要开启网络管理面板并启动串流。GUPnP 发现设备后
 
 ## 构建与打包
 
-头显运行依赖现有 FFmpeg（libx264、libvpx、libopus、AAC、V4L2、PulseAudio）、GStreamer 1.24+、FFmpeg 7 共享库与随包的 gst-libav 插件、GUPnP 1.6、Avahi、OpenVR、Vulkan/DRM、Qualcomm Iris。设备上已确认 FFmpeg、GStreamer 1.24.2、GUPnP 1.6.6 和上述编码器可用。
+屏幕和 SteamVR 采集、录制、兼容转码与 SteamVR 截图统一调用发行包中的 `lib/media/ffmpeg`（7.1.5）。缺失时请重新安装完整包。系统无需安装 FFmpeg，仍需提供 PulseAudio 兼容服务、GStreamer 1.24+、GUPnP 1.6、Avahi、OpenVR、Vulkan/DRM 和 Qualcomm Iris。AirPlay 接收插件单独静态链接同版本的 FFmpeg 解码库。
 
-构建需要 Rust、C/C++ 编译器、CMake、Meson、Ninja、pkg-config、glslc，以及 DRM/Vulkan、GStreamer app/video、GUPnP 1.6、Avahi、PulseAudio、libsoup、OpenSSL/libplist 开发文件。`tools/build-media.sh` 构建采集助手、接收器、gst-libav、接收管线必需的 gst-plugins-good 插件和 UxPlay，并下载校验固定版本的 MediaMTX。可用 `FRAMELY_SYSROOT` 为采集 crate 指定 ARM64 sysroot；gst-libav 链接 FFmpeg 7 ABI，其余组件使用目标系统的开发库。
+Screen and SteamVR capture, MP4 recording, compatibility transcoding and SteamVR screenshots use the bundled `lib/media/ffmpeg` (7.1.5). Reinstall the complete release if it is missing. No system FFmpeg installation is required. The headset still supplies PulseAudio-compatible audio, GStreamer 1.24+, GUPnP 1.6, Avahi, OpenVR, Vulkan/DRM and Qualcomm Iris. The AirPlay plugin links a separate private decoder library from the same FFmpeg release.
+
+构建需要 Rust、C/C++ 编译器、CMake、Meson、Ninja、pkg-config、glslc，以及 DRM/Vulkan、GStreamer app/video、GUPnP 1.6、Avahi、PulseAudio、zlib、libsoup、OpenSSL/libplist 开发文件。`tools/build-media.sh` 构建采集助手、接收器、gst-libav、接收管线必需的 gst-plugins-good 插件和 UxPlay，并下载校验固定版本的 MediaMTX。可用 `FRAMELY_SYSROOT` 为采集 crate 指定 ARM64 sysroot；gst-libav 静态链接随包提供源码的 FFmpeg 解码库。打包时通过 readelf 和 gst-inspect-1.0 验证插件可独立加载 AAC、ALAC、H.264 和 H.265 解码器。
+
+运行 `python3 tools/fetch-media.py` 后，`bash tools/build-ffmpeg.sh` 在 ARM64 上构建内置程序。执行 `bash tools/check-ffmpeg.sh` 检查动态依赖、编码器、设备输入和 MP4 录制。测试工具 ffprobe 位于 `media/source/ffmpeg-cli/ffmpeg/`，无需安装到头显。
+
+On ARM64, run `python3 tools/fetch-media.py` and `bash tools/build-ffmpeg.sh` with CMake, Make, pkg-config, C/C++ compilers and the PulseAudio and zlib development files. Run `bash tools/check-ffmpeg.sh` to check dependencies, codecs, input devices and MP4 recording. The build places the test utility ffprobe in `media/source/ffmpeg-cli/ffmpeg/`. The headset does not need it. Packaging also checks AAC, ALAC, H.264 and H.265 with an isolated GStreamer registry.
 
 `tools/package-release.sh <CEF目录>` 同时构建媒体能力；助手放入 `bin`，其他媒体程序放入 `lib/media`。第三方许可证和媒体改动源码随包提供，版本和 SHA-256 位于 `media/dependencies.json`。
 

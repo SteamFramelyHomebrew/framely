@@ -50,6 +50,8 @@ bool SDL_RumbleGamepad(void*,uint16_t,uint16_t,uint32_t){return true;}
             self.assertNotIn('OPENVR_USED', steam.stderr)
             self.assertNotIn('Invalid gamepad action', steam.stderr)
             direct = subprocess.run(args, env=dict(env, FRAMELY_GAMEPAD_SOURCE='steam-direct', FRAMELY_GAMEPAD_READY=str(work)), input='', capture_output=True, text=True, timeout=10)
+            self.assertEqual(direct.returncode, 0)
+            self.assertEqual(direct.stdout.strip(), 'NO_STEAM_OUTPUT')
             self.assertIn('No writable Steam Input output', direct.stderr)
             self.assertNotIn('OPENVR_USED', direct.stderr)
             self.assertNotIn('SDL_USED', direct.stderr)
