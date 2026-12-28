@@ -632,11 +632,15 @@ fn automatic_install_context(
         };
         let records: Vec<_> = db.records.values().filter(|r| r.context == id).collect();
         if let Some(c) = cs.iter().find(|c| c.id == id) {
-            let packages = if c.baked.exists() {
-                installed(home, c)?
-            } else {
-                Vec::new()
-            };
+            // Discovery keeps incomplete owned contexts visible for cleanup.
+            // Reserve their names without treating missing data as an empty Android install.
+            let database = c.baked.join("data_overlay/system/packages.xml");
+            if !database.try_exists().with_context(|| {
+                format!("Cannot check Android package database {}", database.display())
+            })? {
+                continue;
+            }
+            let packages = installed(home, c)?;
             if packages.iter().any(|(m, _)| m.package == package) {
                 return Ok(id); // Updating an existing app also remains valid in legacy shared containers.
             }
@@ -6006,6 +6010,46 @@ setup_props
         assert!(f.save_file().exists());
         assert!(!load(&f.home).unwrap().records["test/com.example.app"].removed);
     }
+    #[test]
+    fn automatic_install_context_skips_incomplete_owned_containers() {
+        let f = Fixture::new();
+        let package = "com.example.new";
+        let base = format!("framely-{}", hash(package));
+        let next = format!("{base}-2");
+        let contexts = contexts_root(&f.home);
+        let baked = contexts.join(&base).join("baked");
+        fs::create_dir_all(&baked).unwrap();
+        fs::write(baked.join("save"), "saved progress").unwrap();
+        let mut db = load(&f.home).unwrap();
+        db.owned_contexts.push(base.clone());
+        let select = |db: &Database| {
+            automatic_install_context(&f.home, db, &containers(&f.home, db), package)
+        };
+        assert_eq!(select(&db).unwrap(), next);
+
+        // An ownership record can also outlive the entire directory.
+        db.owned_contexts.push(next.clone());
+        assert_eq!(select(&db).unwrap(), format!("{base}-3"));
+
+        // A subsequent install must find the working sibling again.
+        let system = contexts.join(&next).join("baked/data_overlay/system");
+        fs::create_dir_all(&system).unwrap();
+        fs::write(
+            system.join("packages.xml"),
+            format!(r#"<packages><package name="{package}" codePath="/data/app/new"/></packages>"#),
+        )
+        .unwrap();
+        assert_eq!(select(&db).unwrap(), next);
+        assert_eq!(
+            fs::read_to_string(baked.join("save")).unwrap(),
+            "saved progress"
+        );
+
+        // A present but unreadable database must still surface its error.
+        fs::write(system.join("packages.xml"), [0xff]).unwrap();
+        assert!(select(&db).is_err());
+    }
+
     #[test]
     fn automatic_install_context_preserves_occupied_legacy_contexts() {
         let dir = tempfile::tempdir().unwrap();
